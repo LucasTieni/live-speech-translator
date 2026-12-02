@@ -1,0 +1,11 @@
+*
+!.gitignore
+!README.md
+!LICENSE
+!requirements.txt
+!live.py
+!server.py
+!translator.py
+!voice.py
+!page.html
+!test.html

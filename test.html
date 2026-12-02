@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Translation test</title>
+<style>
+:root { --background: #111214; --text: #ececec; --muted: #8a8d93; --line: #26282c; --button: #1c1e21; --active: #ececec; --active-text: #111214; --error: #e5867a; }
+@media (prefers-color-scheme: light) {
+  :root { --background: #fafafa; --text: #16171a; --muted: #6b6e75; --line: #e3e4e7; --button: #ececee; --active: #16171a; --active-text: #fafafa; --error: #b23a2b; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--background); color: var(--text); font-family: -apple-system, system-ui, sans-serif; }
+.toolbar { display: flex; gap: 8px; padding: 16px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+select { font: inherit; font-size: 15px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--button); color: var(--text); }
+.volume { align-self: center; color: var(--muted); font-size: 14px; display: flex; gap: 6px; align-items: center; }
+.volume input { min-width: 0; width: 90px; flex: none; padding: 0; }
+input { flex: 1; min-width: 220px; font: inherit; font-size: 15px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--button); color: var(--text); }
+button { font: inherit; font-size: 15px; border: 0; border-radius: 8px; padding: 10px 14px; background: var(--button); color: var(--text); cursor: pointer; }
+button.primary, button[aria-pressed="true"] { background: var(--active); color: var(--active-text); }
+button:disabled { opacity: 0.4; cursor: default; }
+.content { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 16px; padding: 16px; height: calc(100vh - 75px); }
+@media (max-width: 900px) { .content { grid-template-columns: 1fr; height: auto; } #subtitles { height: 60vh; } }
+.video { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.video iframe { width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 8px; background: #000; }
+audio#player { aspect-ratio: auto; border: 0; padding: 0; }
+#player { aspect-ratio: 16 / 9; border: 1px dashed var(--line); border-radius: 8px; display: flex; align-items: center; justify-content: center; color: var(--muted); padding: 16px; text-align: center; }
+.steps { color: var(--muted); font-size: 14px; line-height: 1.5; margin: 0; padding-left: 20px; }
+#status { font-size: 14px; color: var(--muted); }
+#status.error { color: var(--error); }
+.side { display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--line); border-radius: 8px; }
+.side .bar { display: flex; gap: 6px; padding: 10px; border-bottom: 1px solid var(--line); }
+#subtitles { flex: 1; overflow-y: auto; padding: 12px 16px 30vh; }
+.item { margin-bottom: 14px; }
+.item .original { font-size: 14px; color: var(--muted); margin-bottom: 3px; }
+.item .translation { font-size: 20px; line-height: 1.4; }
+.item .meta { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+</style>
+</head>
+<body>
+<div class="toolbar">
+  <select id="source" aria-label="Sound source"><option value="">Source: YouTube</option></select>
+  <input id="link" placeholder="Paste a YouTube link" autocomplete="off">
+  <button id="load">Load video</button>
+  <button id="capture" class="primary">Start translation</button>
+  <select id="engine" aria-label="Translation voice">
+    <option value="off">Voice: off</option>
+    <option value="qwen3">Voice: on</option>
+  </select>
+  <select id="cut" aria-label="How to cut the voice">
+    <option value="segment">Voice per whole segment</option>
+    <option value="sentence">Voice per sentence</option>
+    <option value="comma">Voice per comma</option>
+  </select>
+  <label class="volume">Video <input id="videoVolume" type="range" min="10" max="100" value="30"></label>
+  <label class="volume">Voice <input id="voiceVolume" type="range" min="0" max="200" value="120"></label>
+</div>
+<div class="content">
+  <div class="video">
+    <div id="player">Paste a YouTube link and click “Load video”.</div>
+    <div id="status">Translation stopped.</div>
+    <ol class="steps">
+      <li>Load the video, or pick a file in “Source”. With a file, the page does not capture the tab and Chrome does not show its sharing window.</li>
+      <li>Click “Start translation”. In the Chrome window, pick <b>this tab</b> and keep <b>“Share tab audio”</b> on.</li>
+      <li>Play the video. The sentences show up on the side in 2 to 5 seconds.</li>
+      <li>To hear the voice, turn it on at the top. Set the video and voice volume.</li>
+    </ol>
+  </div>
+  <div class="side">
+    <div class="bar">
+      <button data-view="both" aria-pressed="true">Translation + original</button>
+      <button data-view="translation">Translation only</button>
+    </div>
+    <div id="subtitles"></div>
+  </div>
+</div>
+<script>
+const subtitles = document.getElementById("subtitles");
+const statusLine = document.getElementById("status");
+const captureButton = document.getElementById("capture");
+const LANGUAGE_NAME = { pt: "português", fr: "français" };
+let translationOnly = false;
+let capture = null;
+
+function findVideoId(text) {
+  const match = text.trim().match(/(?:v=|youtu\.be\/|\/live\/|\/embed\/|\/shorts\/)([\w-]{11})/) || text.trim().match(/^([\w-]{11})$/);
+  return match ? match[1] : null;
+}
+
+function findVideoStart(text) {
+  const match = text.match(/[?&]t=(\d+)/);
+  return match ? Number(match[1]) : 0;
+}
+
+const sourceSelect = document.getElementById("source");
+fetch("/files").then(r => r.json()).then(names => names.forEach(n => sourceSelect.add(new Option("File: " + n, n)))).catch(() => {});
+
+function replacePlayer(element) {
+  element.id = "player";
+  document.getElementById("player").replaceWith(element);
+}
+
+function createFilePlayer(name, time) {
+  const player = document.createElement("audio");
+  player.controls = true;
+  player.src = "/file/" + encodeURIComponent(name);
+  player.style.width = "100%";
+  if (time) player.currentTime = time;
+  replacePlayer(player);
+  return player;
+}
+
+sourceSelect.onchange = () => {
+  if (capture) stopCapture();
+  const name = sourceSelect.value;
+  document.getElementById("link").hidden = !!name;
+  document.getElementById("load").hidden = !!name;
+  if (name) { createFilePlayer(name); return; }
+  const empty = document.createElement("div");
+  empty.textContent = "Paste a YouTube link and click “Load video”.";
+  replacePlayer(empty);
+};
+
+document.getElementById("load").onclick = () => {
+  const text = document.getElementById("link").value;
+  const id = findVideoId(text);
+  if (!id) { showStatus("Invalid YouTube link.", true); return; }
+  const frame = document.createElement("iframe");
+  frame.src = `https://www.youtube.com/embed/${id}?start=${findVideoStart(text)}&rel=0&enablejsapi=1`;
+  frame.onload = () => setTimeout(applyVideoVolume, 1000);
+  frame.allow = "autoplay; encrypted-media; picture-in-picture";
+  frame.allowFullscreen = true;
+  replacePlayer(frame);
+};
+document.getElementById("link").addEventListener("keydown", e => { if (e.key === "Enter") document.getElementById("load").click(); });
+
+function showStatus(text, isError) { statusLine.textContent = text; statusLine.className = isError ? "error" : ""; }
+
+function applyVideoVolume() {
+  const frame = document.querySelector("iframe");
+  const volume = Number(document.getElementById("videoVolume").value);
+  if (capture && capture.fileGain) { capture.fileGain.gain.value = volume / 100; return; }
+  if (frame) frame.contentWindow.postMessage(JSON.stringify({ event: "command", func: "setVolume", args: [volume] }), "*");
+  if (capture) capture.collector.port.postMessage({ video: volume / 100 });
+}
+document.getElementById("videoVolume").oninput = applyVideoVolume;
+document.getElementById("voiceVolume").oninput = () => { if (capture) capture.collector.port.postMessage({ gain: Number(document.getElementById("voiceVolume").value) / 100 }); };
+
+const PROCESSOR = `
+const BUFFER_SIZE = 32768;
+const WINDOW = 2048;
+const MAX_DELAY = 4000;
+class Collector extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.queue = [];
+    this.gain = 1.2;
+    this.video = 1;
+    this.filter = true;
+    this.waiting = 0;
+    this.played = new Float32Array(BUFFER_SIZE);
+    this.captured = new Float32Array(BUFFER_SIZE);
+    this.position = 0;
+    this.delay = 0;
+    this.scale = 1;
+    this.sinceAdjust = 0;
+    this.port.onmessage = e => {
+      if (e.data.voice) {
+        if (!this.queue.length) this.waiting = 3200;
+        this.queue.push({ data: e.data.voice, i: 0 });
+      }
+      if (e.data.gain !== undefined) this.gain = e.data.gain;
+      if (e.data.video !== undefined) this.video = e.data.video;
+      if (e.data.filter !== undefined) this.filter = e.data.filter;
+    };
+  }
+  readVoiceSample() {
+    if (this.waiting > 0) {
+      let buffered = 0;
+      for (const v of this.queue) buffered += v.data.length - v.i;
+      if (buffered < 4800) { this.waiting--; return 0; }
+      this.waiting = 0;
+    }
+    while (this.queue.length && this.queue[0].i >= this.queue[0].data.length) this.queue.shift();
+    if (!this.queue.length) return 0;
+    const v = this.queue[0];
+    return Math.max(-1, Math.min(1, v.data[v.i++] * this.gain));
+  }
+  adjustEchoFilter() {
+    let energy = 0;
+    for (let k = 0; k < WINDOW + MAX_DELAY; k++) { const t = this.played[(this.position - 1 - k + BUFFER_SIZE) % BUFFER_SIZE]; energy += t * t; }
+    if (energy < 1) return;
+    let best = -Infinity, bestDelay = this.delay;
+    for (let d = 0; d <= MAX_DELAY; d += 4) {
+      let sum = 0;
+      for (let k = 0; k < WINDOW; k += 2) sum += this.captured[(this.position - 1 - k + BUFFER_SIZE) % BUFFER_SIZE] * this.played[(this.position - 1 - k - d + BUFFER_SIZE) % BUFFER_SIZE];
+      if (sum > best) { best = sum; bestDelay = d; }
+    }
+    let fineDelay = bestDelay;
+    for (let d = Math.max(0, bestDelay - 4); d <= bestDelay + 4; d++) {
+      let sum = 0;
+      for (let k = 0; k < WINDOW; k++) sum += this.captured[(this.position - 1 - k + BUFFER_SIZE) % BUFFER_SIZE] * this.played[(this.position - 1 - k - d + BUFFER_SIZE) % BUFFER_SIZE];
+      if (sum > best) { best = sum; fineDelay = d; }
+    }
+    let cross = 0, own = 0;
+    for (let k = 0; k < WINDOW; k++) {
+      const t = this.played[(this.position - 1 - k - fineDelay + BUFFER_SIZE) % BUFFER_SIZE];
+      cross += this.captured[(this.position - 1 - k + BUFFER_SIZE) % BUFFER_SIZE] * t;
+      own += t * t;
+    }
+    if (own > 0.5) { this.delay = fineDelay; this.scale = Math.max(0, Math.min(1.5, cross / own)); }
+  }
+  process(inputs, outputs) {
+    const input = inputs[0][0];
+    const output = outputs[0][0];
+    const n = output.length;
+    const clean = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const v = this.readVoiceSample();
+      output[i] = v;
+      for (let c = 1; c < outputs[0].length; c++) outputs[0][c][i] = v;
+      const captured = input ? input[i] : 0;
+      this.played[this.position] = v;
+      this.captured[this.position] = captured;
+      clean[i] = this.filter ? (captured - this.scale * this.played[(this.position - this.delay + BUFFER_SIZE) % BUFFER_SIZE]) / this.video : captured;
+      this.position = (this.position + 1) % BUFFER_SIZE;
+    }
+    this.sinceAdjust += n;
+    if (this.filter && this.sinceAdjust >= 8000) { this.sinceAdjust = 0; this.adjustEchoFilter(); }
+    if (input) this.port.postMessage(clean);
+    return true;
+  }
+}
+registerProcessor("collector", Collector);`;
+
+async function startFileCapture() {
+  const old = document.getElementById("player");
+  const player = createFilePlayer(sourceSelect.value, old.currentTime || 0);
+  const context = new AudioContext({ sampleRate: 16000 });
+  await context.audioWorklet.addModule(URL.createObjectURL(new Blob([PROCESSOR], { type: "application/javascript" })));
+  const source = context.createMediaElementSource(player);
+  const fileGain = context.createGain();
+  const collector = new AudioWorkletNode(context, "collector", { outputChannelCount: [2] });
+  collector.port.postMessage({ filter: false, gain: Number(document.getElementById("voiceVolume").value) / 100 });
+  collector.port.onmessage = createAudioSender();
+  source.connect(collector);
+  source.connect(fileGain);
+  fileGain.connect(context.destination);
+  collector.connect(context.destination);
+  capture = { context, collector, fileGain, player };
+  applyVideoVolume();
+  captureButton.textContent = "Stop translation";
+  showStatus("Playing the file. The voice plays on this page.");
+  player.play().catch(() => showStatus("Click play on the file."));
+}
+
+function createAudioSender() {
+  let chunks = [];
+  let total = 0;
+  return e => {
+    chunks.push(e.data);
+    total += e.data.length;
+    if (total < 4000) return;
+    const body = new Float32Array(total);
+    let offset = 0;
+    for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.length; }
+    chunks = [];
+    total = 0;
+    fetch("/audio", { method: "POST", body: body.buffer }).catch(() => showStatus("The translation server is off.", true));
+  };
+}
+
+async function startCapture() {
+  if (sourceSelect.value) return startFileCapture();
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, preferCurrentTab: true, selfBrowserSurface: "include", systemAudio: "include" });
+  } catch (e) {
+    showStatus("Capture cancelled. Click again and pick this tab.", true);
+    return;
+  }
+  if (!stream.getAudioTracks().length) {
+    stream.getTracks().forEach(t => t.stop());
+    showStatus("No audio. In the Chrome window, turn on “Share tab audio”.", true);
+    return;
+  }
+  stream.getVideoTracks().forEach(t => t.stop());
+  const context = new AudioContext({ sampleRate: 16000 });
+  await context.audioWorklet.addModule(URL.createObjectURL(new Blob([PROCESSOR], { type: "application/javascript" })));
+  const source = context.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
+  const collector = new AudioWorkletNode(context, "collector", { outputChannelCount: [2] });
+  collector.port.postMessage({ gain: Number(document.getElementById("voiceVolume").value) / 100 });
+  collector.port.onmessage = createAudioSender();
+  source.connect(collector);
+  collector.connect(context.destination);
+  stream.getAudioTracks()[0].onended = stopCapture;
+  capture = { stream, context, collector };
+  applyVideoVolume();
+  captureButton.textContent = "Stop translation";
+  showStatus("Listening to this tab. Play the video.");
+}
+
+function stopCapture() {
+  if (!capture) return;
+  if (capture.stream) capture.stream.getTracks().forEach(t => t.stop());
+  if (capture.player) { capture.player.pause(); createFilePlayer(sourceSelect.value, capture.player.currentTime); }
+  capture.context.close();
+  capture = null;
+  captureButton.textContent = "Start translation";
+  showStatus("Translation stopped.");
+}
+
+captureButton.onclick = () => capture ? stopCapture() : startCapture();
+
+document.querySelectorAll("[data-view]").forEach(b => b.onclick = () => {
+  translationOnly = b.dataset.view === "translation";
+  document.querySelectorAll("[data-view]").forEach(x => x.setAttribute("aria-pressed", x === b));
+  subtitles.querySelectorAll(".original").forEach(o => o.hidden = translationOnly);
+});
+
+const SENTENCE_END = /[.!?»"”)]$/;
+const engineSelect = document.getElementById("engine");
+fetch("/voice-engine").then(r => r.json()).then(d => { engineSelect.value = d.engine; }).catch(() => {});
+engineSelect.onchange = () => fetch("/voice-engine?name=" + engineSelect.value, { method: "POST" });
+const cutSelect = document.getElementById("cut");
+fetch("/cut-mode").then(r => r.json()).then(d => { cutSelect.value = d.mode; }).catch(() => {});
+cutSelect.onchange = () => fetch("/cut-mode?mode=" + cutSelect.value, { method: "POST" });
+
+const pageStart = Date.now();
+let voiceCount = 0;
+let voiceQueue = Promise.resolve();
+async function playVoice(url) {
+  if (Date.now() - pageStart < 3000) return;
+  if (!capture) { showStatus("A voice arrived, but translation is stopped on this page.", true); return; }
+  const response = await fetch(url);
+  const sound = await capture.context.decodeAudioData(await response.arrayBuffer());
+  if (capture.context.state !== "running") await capture.context.resume();
+  capture.collector.port.postMessage({ voice: sound.getChannelData(0) });
+  voiceCount += 1;
+  showStatus(`Voice ${voiceCount}: playing ${sound.duration.toFixed(1)} s (page audio: ${capture.context.state}).`);
+}
+
+function handleMessage(message) {
+  if (message.type === "voice") { voiceQueue = voiceQueue.then(() => playVoice(message.url)).catch(e => showStatus("Voice failed: " + e.message, true)); return; }
+  const target = message.source === "pt" ? "fr" : "pt";
+  const follow = subtitles.scrollTop + subtitles.clientHeight >= subtitles.scrollHeight - 200;
+  const last = subtitles.lastElementChild;
+  if (last && last.dataset.source === message.source && !SENTENCE_END.test(last.querySelector(".original").textContent.trim()) && last.querySelector(".translation").textContent.length < 400) {
+    last.querySelector(".original").textContent += " " + message[message.source];
+    last.querySelector(".translation").textContent += " " + message[target];
+    if (follow) subtitles.scrollTop = subtitles.scrollHeight;
+    return;
+  }
+  const item = document.createElement("div");
+  item.dataset.source = message.source;
+  item.className = "item";
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  meta.textContent = `${LANGUAGE_NAME[message.source]} → ${LANGUAGE_NAME[target]}`;
+  const original = document.createElement("div");
+  original.className = "original";
+  original.textContent = message[message.source];
+  original.hidden = translationOnly;
+  const translation = document.createElement("div");
+  translation.className = "translation";
+  translation.textContent = message[target];
+  item.append(meta, original, translation);
+  subtitles.appendChild(item);
+  if (follow) subtitles.scrollTop = subtitles.scrollHeight;
+}
+
+const events = new EventSource("/events");
+events.onmessage = e => handleMessage(JSON.parse(e.data));
+events.onerror = () => showStatus("The translation server is off. Run: .venv/bin/python live.py --browser", true);
+events.onopen = () => { if (!capture) showStatus("Translation stopped."); };
+</script>
+</body>
+</html>
